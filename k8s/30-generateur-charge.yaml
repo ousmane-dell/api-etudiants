@@ -1,0 +1,106 @@
+# Générateur de charge k6 : envoie en continu environ 10 requêtes par seconde à l'API.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: generateur-charge-script
+  namespace: etudiants
+data:
+  charge.js: |
+    // Générateur de charge : un trafic constant et réaliste sur l'API des étudiants.
+    // Modèle "arrivées constantes" : le nombre de requêtes par seconde ne baisse pas quand l'API ralentit.
+    import http from 'k6/http';
+    import exec from 'k6/execution';
+
+    const CIBLE = __ENV.CIBLE || 'http://api:8000';
+    const TAUX = parseInt(__ENV.TAUX || '10');   // requêtes par seconde, tous pods confondus
+    const DUREE = __ENV.DUREE || '24h';
+
+    export const options = {
+      scenarios: {
+        charge_constante: {
+          executor: 'constant-arrival-rate',
+          rate: TAUX,
+          timeUnit: '1s',
+          duration: DUREE,
+          preAllocatedVUs: 20,
+          maxVUs: 200,
+        },
+      },
+    };
+
+    const ENTETES = { headers: { 'Content-Type': 'application/json' } };
+    const mesIds = [];   // identifiants créés par cet utilisateur virtuel
+
+    function lister() {
+      http.get(`${CIBLE}/etudiants`, { tags: { name: 'liste' } });
+    }
+
+    export default function () {
+      const tirage = Math.random();
+
+      if (tirage < 0.55) {
+        lister();                                              // 55 % : consulter la liste
+      } else if (tirage < 0.75) {                              // 20 % : ajouter un étudiant
+        const email = `etu${Date.now().toString(36)}${exec.scenario.iterationInTest}@ucad.sn`;
+        const corps = JSON.stringify({ nom: 'Diop', prenom: 'Awa', email: email, filiere: 'RETEL' });
+        const rep = http.post(`${CIBLE}/etudiants`, corps, Object.assign({ tags: { name: 'creation' } }, ENTETES));
+        if (rep.status === 201) {
+          mesIds.push(rep.json('id'));
+        }
+      } else if (tirage < 0.90) {                              // 15 % : consulter un étudiant
+        if (mesIds.length > 0) {
+          const id = mesIds[Math.floor(Math.random() * mesIds.length)];
+          http.get(`${CIBLE}/etudiants/${id}`, { tags: { name: 'consultation' } });
+        } else {
+          lister();
+        }
+      } else {                                                 // 10 % : supprimer un étudiant
+        if (mesIds.length > 0) {
+          http.del(`${CIBLE}/etudiants/${mesIds.pop()}`, null, { tags: { name: 'suppression' } });
+        } else {
+          lister();
+        }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: generateur-charge
+  namespace: etudiants
+  labels:
+    app: generateur-charge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: generateur-charge
+  template:
+    metadata:
+      labels:
+        app: generateur-charge
+    spec:
+      containers:
+        - name: k6
+          image: grafana/k6:0.54.0
+          command: ["k6", "run", "--quiet", "/scripts/charge.js"]
+          env:
+            - name: CIBLE
+              value: http://api:8000
+            - name: TAUX
+              value: "10"
+            - name: DUREE
+              value: 24h
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+      volumes:
+        - name: scripts
+          configMap:
+            name: generateur-charge-script

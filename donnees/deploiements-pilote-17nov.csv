@@ -1,0 +1,6 @@
+id,scenario,intensite,version,etiquette,debut_deploiement_utc,fin_rollout_utc,fin_observation_utc,rollout,fenetre_avant_s,fenetre_apres_s
+1,bd_inaccessible,1,essai-1,anomalie,2026-11-17T01:16:20Z,2026-11-17T01:18:21Z,2026-11-17T01:19:21Z,delai_depasse,120,180
+2,cpu,30,essai-2,anomalie,2026-11-17T01:21:38Z,2026-11-17T01:21:54Z,2026-11-17T01:24:39Z,termine,120,180
+3,latence,300,essai-3,anomalie,2026-11-17T01:26:56Z,2026-11-17T01:27:12Z,2026-11-17T01:29:57Z,termine,120,180
+4,erreurs,0.1,essai-4,anomalie,2026-11-17T01:32:13Z,2026-11-17T01:32:30Z,2026-11-17T01:35:14Z,termine,120,180
+5,fuite_memoire,128,essai-5,anomalie,2026-11-17T01:37:32Z,2026-11-17T01:37:54Z,2026-11-17T01:40:33Z,termine,120,180

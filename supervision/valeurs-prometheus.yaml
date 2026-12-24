@@ -24,7 +24,16 @@ prometheus:
     serviceMonitorSelectorNilUsesHelmValues: false
     podMonitorSelectorNilUsesHelmValues: false
     scrapeInterval: 15s
-    retention: 7d
+    # Les mesures sont gardées 30 jours (avant : 7 jours) et stockées sur un volume persistant,
+    # pour ne pas les perdre si le pod est recréé.
+    retention: 30d
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 5Gi
     resources:
       requests:
         cpu: 100m
