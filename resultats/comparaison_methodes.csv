@@ -1,6 +1,7 @@
-methode,precision_moy,precision_std,rappel_moy,rappel_std,f1_moy,f1_std,taux_faux_positifs_moy,taux_faux_positifs_std,auc_moy,auc_std
-Seuils fixes,1.0,0.0,0.487,0.0,0.655,0.0,0.0,0.0,,
-Z-score robuste,0.936,0.032,1.0,0.0,0.966,0.017,0.248,0.128,0.957,0.04
-Isolation Forest,0.956,0.043,0.546,0.156,0.678,0.133,0.112,0.126,0.917,0.048
-One-Class SVM,0.928,0.042,1.0,0.0,0.962,0.023,0.282,0.182,0.976,0.043
-LOF,0.961,0.03,1.0,0.0,0.98,0.016,0.148,0.118,0.984,0.028
+methode,precision_moy,precision_std,rappel_moy,rappel_std,f1_moy,f1_std,taux_faux_positifs_moy,taux_faux_positifs_std,auc_moy,auc_std,exactitude_equilibree_moy,exactitude_equilibree_std
+Seuils fixes,1.0,0.0,0.487,0.0,0.655,0.0,0.0,0.0,,,0.744,0.0
+"Z-score (seuil 3,5)",0.936,0.032,1.0,0.0,0.966,0.017,0.248,0.128,0.95,0.045,0.876,0.064
+Z-score calibré,0.969,0.035,0.759,0.245,0.824,0.157,0.115,0.139,0.95,0.045,0.822,0.084
+Isolation Forest,0.955,0.046,0.444,0.217,0.57,0.196,0.112,0.148,0.894,0.076,0.666,0.066
+One-Class SVM,0.976,0.03,0.952,0.032,0.963,0.016,0.088,0.111,0.972,0.046,0.932,0.05
+LOF,0.97,0.033,0.967,0.062,0.967,0.032,0.112,0.13,0.977,0.038,0.927,0.061

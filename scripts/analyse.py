@@ -10,8 +10,9 @@ Protocole :
     On répète 30 fois avec des tirages différents et on donne la moyenne et l'écart-type.
   - Les seuils fixes sont choisis a priori (pratiques usuelles d'exploitation et limites du conteneur),
     sans aucun réglage sur les données.
-  - Le seuil de décision des modèles est fixé sur l'entraînement : on accepte environ 5 % de faux positifs
-    sur les déploiements normaux d'entraînement.
+  - Le seuil de décision des détecteurs est calibré sur l'entraînement avec des scores « hors échantillon »
+    (validation croisée sur les normaux) : on vise environ 5 % de faux positifs. Calibrer sur les scores des données
+    qui ont servi à entraîner le modèle sous-estimerait les faux positifs sur de nouveaux déploiements.
 
 Utilisation :
     py scripts\\analyse.py
@@ -58,7 +59,7 @@ PLANCHERS = {
     "ecart_p95_ms": 1.0, "rapport_p95": 0.05,
     "taux_5xx_moy_apres": 0.005, "taux_5xx_max_apres": 0.005,
     "ecart_cpu_moy": 0.005, "cpu_max_apres": 0.01,
-    "pente_memoire_apres": 1.0, "ecart_pente_memoire": 1.0, "ecart_memoire_max_mo": 1.0,
+    "pente_memoire_apres": 1.0,
     "redemarrages_apres": 0.5, "erreurs_bd_apres": 1.0,
     "pods_indisponibles_fin_apres": 0.5, "duree_indisponible_s_apres": 10.0,
     "ecart_debit": 0.1,
@@ -75,9 +76,12 @@ def construire_variables(df):
     X["taux_5xx_max_apres"] = df["taux_5xx_max_apres"]
     X["ecart_cpu_moy"] = df["cpu_moy_apres"] - df["cpu_moy_avant"]
     X["cpu_max_apres"] = df["cpu_max_apres"]
+    # v3 : variables indépendantes de l'âge des pods (MARQUEUR-V3).
+    # Pendant l'entraînement, la fenêtre « avant » portait sur des pods vieux de 3 minutes, dont la mémoire grossit
+    # encore au démarrage. En exploitation, ces pods sont vieux et stables : un écart « après moins avant » sur la
+    # mémoire n'aurait pas le même sens. On garde donc seulement la pente de la mémoire APRÈS le déploiement,
+    # où les pods sont toujours neufs.
     X["pente_memoire_apres"] = df["pente_memoire_max_mo_min_apres"]
-    X["ecart_pente_memoire"] = df["pente_memoire_max_mo_min_apres"] - df["pente_memoire_max_mo_min_avant"]
-    X["ecart_memoire_max_mo"] = df["memoire_max_mo_apres"] - df["memoire_max_mo_avant"]
     X["redemarrages_apres"] = df["redemarrages_apres"]
     X["erreurs_bd_apres"] = df["erreurs_bd_apres"]
     X["pods_indisponibles_fin_apres"] = df["pods_indisponibles_fin_apres"]
@@ -115,15 +119,14 @@ def preparer(X_train, X_test):
     return imputeur, A, B
 
 
-def methode_zscore(X_train, X_test, **_):
-    _, A, B = preparer(X_train, X_test)
-    med = np.median(A, axis=0)
-    mad = np.median(np.abs(A - med), axis=0)
-    std = A.std(axis=0)
-    plancher = np.array([PLANCHERS.get(c, 1e-6) for c in X_train.columns])
+def scorer_zscore(A_fit, B, colonnes):
+    """Écart maximal (en échelles robustes) entre un déploiement et la médiane des déploiements normaux."""
+    med = np.median(A_fit, axis=0)
+    mad = np.median(np.abs(A_fit - med), axis=0)
+    std = A_fit.std(axis=0)
+    plancher = np.array([PLANCHERS.get(c, 1e-6) for c in colonnes])
     echelle = np.maximum(np.where(mad > 0, 1.4826 * mad, std), plancher)
-    score = np.max(np.abs(B - med) / echelle, axis=1)
-    return score > SEUIL_Z, score
+    return np.max(np.abs(B - med) / echelle, axis=1)
 
 
 def normaliser(A, colonnes):
@@ -139,14 +142,35 @@ def entrainer(construire, A):
     return construire(len(A)).fit(A + bruit)
 
 
-def fabrique_modele(construire):
+def scorer_modele(construire):
+    def scorer(A_fit, B, colonnes):
+        moyenne, echelle = normaliser(A_fit, colonnes)
+        modele = entrainer(construire, (A_fit - moyenne) / echelle)
+        return -modele.score_samples((B - moyenne) / echelle)   # plus haut = plus anormal
+    return scorer
+
+
+def seuil_hors_echantillon(scorer, A, colonnes, taux, plis=5):
+    """Seuil au quantile (1 - taux) des scores de déploiements normaux jamais vus par le modèle qui les note."""
+    ordre = np.random.default_rng(GRAINE).permutation(len(A))
+    scores = np.empty(len(A))
+    for morceau in np.array_split(ordre, plis):
+        reste = np.setdiff1d(ordre, morceau)
+        scores[morceau] = scorer(A[reste], A[morceau], colonnes)
+    return float(np.quantile(scores, 1 - taux))
+
+
+def methode_zscore_conventionnel(X_train, X_test, **_):
+    _, A, B = preparer(X_train, X_test)
+    score = scorer_zscore(A, B, X_train.columns)
+    return score > SEUIL_Z, score
+
+
+def fabrique_calibree(scorer):
     def methode(X_train, X_test, **_):
-        imputeur, A, B = preparer(X_train, X_test)
-        moyenne, echelle = normaliser(A, X_train.columns)
-        A, B = (A - moyenne) / echelle, (B - moyenne) / echelle
-        modele = entrainer(construire, A)
-        score_train, score_test = -modele.score_samples(A), -modele.score_samples(B)
-        seuil = np.quantile(score_train, 1 - TAUX_FAUX_POSITIFS_CIBLE)
+        _, A, B = preparer(X_train, X_test)
+        seuil = seuil_hors_echantillon(scorer, A, X_train.columns, TAUX_FAUX_POSITIFS_CIBLE)
+        score_test = scorer(A, B, X_train.columns)
         return score_test > seuil, score_test
     return methode
 
@@ -159,10 +183,11 @@ MODELES = {
 
 METHODES = {
     "Seuils fixes": methode_seuils,
-    "Z-score robuste": methode_zscore,
+    "Z-score (seuil 3,5)": methode_zscore_conventionnel,
+    "Z-score calibré": fabrique_calibree(scorer_zscore),
 }
 for nom, construire in MODELES.items():
-    METHODES[nom] = fabrique_modele(construire)
+    METHODES[nom] = fabrique_calibree(scorer_modele(construire))
 
 
 def metriques(y_vrai, y_pred, score):
@@ -175,7 +200,8 @@ def metriques(y_vrai, y_pred, score):
     f1 = 2 * precision * rappel / (precision + rappel) if precision + rappel else 0.0
     fpr = fp / (fp + tn) if fp + tn else 0.0
     auc = roc_auc_score(y_vrai, score) if score is not None else np.nan
-    return {"precision": precision, "rappel": rappel, "f1": f1, "taux_faux_positifs": fpr, "auc": auc}
+    return {"precision": precision, "rappel": rappel, "f1": f1, "taux_faux_positifs": fpr, "auc": auc,
+            "exactitude_equilibree": 0.5 * (rappel + 1 - fpr)}
 
 
 def lancer(arguments):
@@ -224,7 +250,7 @@ def lancer(arguments):
     for nom, liste in par_methode.items():
         t = pd.DataFrame(liste)
         ligne = {"methode": nom}
-        for m in ["precision", "rappel", "f1", "taux_faux_positifs", "auc"]:
+        for m in ["precision", "rappel", "f1", "taux_faux_positifs", "auc", "exactitude_equilibree"]:
             ligne[m + "_moy"], ligne[m + "_std"] = t[m].mean(), t[m].std(ddof=0)
         lignes.append(ligne)
     comparaison = pd.DataFrame(lignes)
@@ -241,26 +267,30 @@ def lancer(arguments):
         "méthode": resume["methode"],
         "rappel (%)": (100 * resume["rappel_moy"]).round(0),
         "faux positifs (%)": (100 * resume["taux_faux_positifs_moy"]).round(0),
+        "exactitude équilibrée (%)": (100 * resume["exactitude_equilibree_moy"]).round(0),
         "précision (%)": (100 * resume["precision_moy"]).round(0),
         "F1": resume["f1_moy"].round(2),
         "AUC": resume["auc_moy"].round(2),
     })
     print(affichage.to_string(index=False))
+    part_anomalies = len(idx_anomalies) / (len(idx_anomalies) + len(idx_normaux) * (1 - PART_ENTRAINEMENT))
+    print("Lecture : le test contient environ %d %% d'anomalies. La précision et le F1 en sont gonflés ; "
+          "appuie-toi sur le rappel, les faux positifs et l'exactitude équilibrée." % round(100 * part_anomalies))
     print("\n=== Part des déploiements défectueux détectés, par condition (%) ===")
     print(detection.round(0).astype(int).to_string())
 
     # ----- Figure 1 -----
-    fig, ax = plt.subplots(figsize=(9, 5))
+    fig, ax = plt.subplots(figsize=(10, 5.5))
     noms = list(comparaison["methode"])
     x = np.arange(len(noms))
     largeur = 0.27
     for k, (col, titre) in enumerate([("rappel", "Rappel (anomalies détectées)"),
                                       ("taux_faux_positifs", "Faux positifs (normaux alertés)"),
-                                      ("f1", "F1")]):
+                                      ("exactitude_equilibree", "Exactitude équilibrée")]):
         ax.bar(x + (k - 1) * largeur, 100 * comparaison[col + "_moy"], largeur,
                yerr=100 * comparaison[col + "_std"], capsize=3, label=titre)
     ax.set_xticks(x)
-    ax.set_xticklabels(noms, rotation=15)
+    ax.set_xticklabels(noms, rotation=20, ha="right")
     ax.set_ylabel("%")
     ax.set_ylim(0, 105)
     ax.set_title("Comparaison des méthodes de détection")
@@ -288,17 +318,18 @@ def lancer(arguments):
     plt.close(fig)
 
     # ----- Modèle final : meilleur détecteur par F1, entraîné sur tous les normaux -----
-    meilleur = max(MODELES, key=lambda n: comparaison.set_index("methode").loc[n, "f1_moy"])
+    table = comparaison.set_index("methode")
+    meilleur = max(MODELES, key=lambda n: table.loc[n, "exactitude_equilibree_moy"])
     imputeur, A, _ = preparer(X.iloc[idx_normaux], X.iloc[idx_normaux])
+    scorer = scorer_modele(MODELES[meilleur])
+    seuil = seuil_hors_echantillon(scorer, A, X.columns, TAUX_FAUX_POSITIFS_CIBLE)
     moyenne, echelle = normaliser(A, X.columns)
-    A = (A - moyenne) / echelle
-    modele = entrainer(MODELES[meilleur], A)
-    seuil = float(np.quantile(-modele.score_samples(A), 1 - TAUX_FAUX_POSITIFS_CIBLE))
+    modele = entrainer(MODELES[meilleur], (A - moyenne) / echelle)
     os.makedirs(os.path.dirname(arguments.modele) or ".", exist_ok=True)
     joblib.dump({"nom": meilleur, "imputeur": imputeur, "moyenne": moyenne, "echelle": echelle, "modele": modele,
                  "seuil": seuil, "variables": list(X.columns)}, arguments.modele)
 
-    print("\nMeilleur détecteur (F1) : %s -> sauvegardé dans %s" % (meilleur, arguments.modele))
+    print("\nMeilleur détecteur (exactitude équilibrée) : %s -> sauvegardé dans %s" % (meilleur, arguments.modele))
     print("Tableaux et figures dans : %s" % arguments.sortie)
     return 0
 
